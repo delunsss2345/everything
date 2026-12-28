@@ -228,6 +228,37 @@ describe('outbox, in two tabs of one device', () => {
 });
 
 describe('layered storage', () => {
+  it('uses the newer in-memory entry when rewriting an existing durable entry fails', async () => {
+    const kept = new Map();
+    let broken = false;
+    const durable = {
+      all: async () => [...kept.values()],
+      put: async (v) => (broken ? null : (kept.set(v.id, v), v.id)),
+      del: async (id) => { kept.delete(id); },
+    };
+    let down = true;
+    const uploads = [];
+    const sent = [];
+    const box = createOutbox({
+      storage: layeredStorage(durable),
+      uploadFile: async (ws, f) => { uploads.push(f.name); return { id: 'uploaded' }; },
+      sendEntry: async (e) => { if (down) throw netError(); sent.push(e.attachments); },
+    });
+    await box.enqueue({ ws: 'w', conv: 'c', text: 'photo', files: [{ name: 'a.png' }], ts: 1 });
+    // IndexedDB remains readable but refuses writes after the file is queued.
+    broken = true;
+    expect(await box.flush()).toEqual({ sent: 0, left: 1 });
+    expect([...kept.values()][0].files).toEqual([{ name: 'a.png' }]);
+    expect((await box.list())[0]).toMatchObject({ files: [], attachments: [{ id: 'uploaded' }], attempts: 1 });
+    // The durable store recovers before reconnect. Do not upload the old bytes again.
+    down = false;
+    broken = false;
+    expect(await box.flush()).toEqual({ sent: 1, left: 0 });
+    expect(uploads).toEqual(['a.png']);
+    expect(sent).toEqual([[{ id: 'uploaded' }]]);
+    expect(kept.size).toBe(0);
+  });
+
   it('keeps in memory what the durable store would not take, and sends it', async () => {
     let broken = true;
     const kept = new Map();

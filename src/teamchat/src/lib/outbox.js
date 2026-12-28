@@ -336,8 +336,11 @@ export function layeredStorage(durable) {
       const held = await mem.all();
       if (durably === null) return held.length ? held : null;
       const kept = durably || [];
-      const ids = new Set(kept.map((e) => e.id));
-      return kept.concat(held.filter((e) => !ids.has(e.id)));
+      // A rewrite may have failed even though the original entry is still
+      // readable. Its in-memory copy carries the newer attachment and retry
+      // state; preferring the durable copy would upload files again.
+      const ids = new Set(held.map((e) => e.id));
+      return kept.filter((e) => !ids.has(e.id)).concat(held);
     },
     put: async (v) => {
       if ((await durable.put(v)) === null) await mem.put(v);
