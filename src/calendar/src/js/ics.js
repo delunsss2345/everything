@@ -558,7 +558,10 @@ function blockToEvent(b) {
     // No DTEND: honour a DURATION if present (RFC 5545 allows either), else fall
     // back to the spec default — one covered day for DATE, zero length for a
     // DATE-TIME.
-    const durMs = parseDuration(valueOf(b, 'DURATION'));
+    // The recurrence model currently stores a fixed millisecond span. Keep
+    // that model unchanged; nominal durations can be applied to one-offs.
+    const durationStart = allDay || valueOf(b, 'RRULE') ? null : dtStart;
+    const durMs = parseDuration(valueOf(b, 'DURATION'), durationStart, start.ms);
     if (durMs != null && durMs > 0) {
       if (allDay) {
         const days = Math.max(1, Math.round(durMs / MS_PER_DAY));
@@ -1023,16 +1026,37 @@ function cnParam(name) {
 /**
  * Parse an RFC 5545 DURATION (an ISO-8601 subset, e.g. "PT1H30M", "P3D", "P1W",
  * "-PT15M") to milliseconds, or null if it isn't a well-formed duration.
+ * With a timed DTSTART, weeks and days are nominal calendar units in its
+ * own zone (RFC 5545 §3.3.6); hours, minutes and seconds are elapsed units.
+ * Calls without a start retain the fixed offsets used by all-day events
+ * and the reminder model.
  */
-function parseDuration(v) {
+function parseDuration(v, dtStart = null, startMs = NaN) {
   if (!v) return null;
   const m = /^([+-]?)P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(v.trim());
   if (!m) return null;
   const [, sign, w, d, h, mi, s] = m;
   if (!w && !d && !h && !mi && !s) return null; // "P" with no components
-  let ms = 0;
-  if (w) ms += Number(w) * 7 * MS_PER_DAY;
-  if (d) ms += Number(d) * MS_PER_DAY;
+  const days = Number(w || 0) * 7 + Number(d || 0);
+  let ms = days * MS_PER_DAY;
+  if (days && sign !== '-' && dtStart && Number.isFinite(startMs)) {
+    const value = dtStart.value.trim();
+    const tzid = /[zZ]$/.test(value) ? 'UTC' : tzidOf(dtStart.params);
+    if (!tzid || !isValidTimeZone(tzid)) {
+      ms = addDays(new Date(startMs), days).getTime() - startMs;
+    } else if (tzid !== 'UTC') {
+      // Advance the date in the source zone, not in the browser's zone.
+      const y = Number(value.slice(0, 4));
+      const mo = Number(value.slice(4, 6)) - 1;
+      const day = Number(value.slice(6, 8)) + days;
+      const hour = Number(value.slice(9, 11));
+      const minute = Number(value.slice(11, 13));
+      const second = Number(value.slice(13, 15)) || 0;
+      if (Number.isFinite(Date.UTC(y, mo, day, hour, minute, second))) {
+        ms = zonedTimeToUTC(y, mo, day, hour, minute, second, tzid) - startMs;
+      }
+    }
+  }
   if (h) ms += Number(h) * MS_PER_HOUR;
   if (mi) ms += Number(mi) * MS_PER_MINUTE;
   if (s) ms += Number(s) * 1000;

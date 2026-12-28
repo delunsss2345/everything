@@ -257,6 +257,69 @@ describe('toICS / parseICS', () => {
     expect(back.end).toBe(start + 90 * 60_000);
   });
 
+  it.each([
+    ['20260307T090000', 'P1D', Date.UTC(2026, 2, 8, 13)],
+    ['20260307T090000', 'P1DT2H', Date.UTC(2026, 2, 8, 15)],
+    ['20260307T090000', 'PT24H', Date.UTC(2026, 2, 8, 14)],
+    ['20261031T090000', 'P1D', Date.UTC(2026, 10, 1, 14)],
+    ['20260304T090000', 'P1W', Date.UTC(2026, 2, 11, 13)],
+  ])('imports zoned nominal and exact durations across DST (%s %s)', (start, duration, expected) => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:dur-zoned',
+      `DTSTART;TZID=America/New_York:${start}`,
+      `DURATION:${duration}`,
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    expect(parseICS(ics)[0].end).toBe(expected);
+  });
+
+  it('preserves the nominal duration through calendar import and storage', async () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:dur-import',
+      'DTSTART;TZID=America/New_York:20260307T090000',
+      'DURATION:P1D',
+      'SUMMARY:Overnight event',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const kv = makeKv();
+    const store = createStore(kv);
+    await store.load();
+    await store.importEvents(parseICS(ics));
+    const reloaded = createStore(kv);
+    await reloaded.load();
+    const events = reloaded.getEventsInRange(Date.UTC(2026, 2, 7), Date.UTC(2026, 2, 9));
+    expect(events).toHaveLength(1);
+    expect(events[0].end - events[0].start).toBe(23 * H);
+    expect(events[0].end).toBe(Date.UTC(2026, 2, 8, 13));
+  });
+
+  it('preserves floating wall-clock days across DST but keeps UTC days exact', () => {
+    const savedTZ = process.env.TZ;
+    process.env.TZ = 'America/New_York';
+    try {
+      const ics = (start) => [
+        'BEGIN:VCALENDAR',
+        'BEGIN:VEVENT',
+        'UID:dur-clock',
+        `DTSTART:${start}`,
+        'DURATION:P1D',
+        'END:VEVENT',
+        'END:VCALENDAR',
+      ].join('\r\n');
+      expect(parseICS(ics('20260307T090000'))[0].end).toBe(new Date(2026, 2, 8, 9).getTime());
+      expect(parseICS(ics('20260307T090000Z'))[0].end).toBe(Date.UTC(2026, 2, 8, 9));
+    } finally {
+      if (savedTZ === undefined) delete process.env.TZ;
+      else process.env.TZ = savedTZ;
+    }
+  });
+
   it('does not let a VALARM sub-component leak into the parent event', () => {
     // Regression: Google/Apple/Outlook emit a VALARM inside the VEVENT. Its own
     // DESCRIPTION/SUMMARY/DURATION must not overwrite the event's fields.
