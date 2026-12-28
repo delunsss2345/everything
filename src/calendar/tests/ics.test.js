@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { toICS, parseICS } from '../src/js/ics.js';
+import { toICS, parseICS, parseITIP } from '../src/js/ics.js';
 import { normalizeEvent, createStore } from '../src/js/store.js';
 import { expandOccurrences } from '../src/js/recurrence.js';
 
@@ -28,6 +28,47 @@ function makeKv() {
 }
 
 describe('toICS / parseICS', () => {
+  it('imports dated events even when another recurring VEVENT has no DTSTART', async () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'BEGIN:VEVENT',
+      'UID:broken-series',
+      'SUMMARY:Undated series',
+      'RRULE:FREQ=WEEKLY;BYDAY=MO',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:valid',
+      'SUMMARY:Valid event',
+      'DTSTART:20260307T090000',
+      'DTEND:20260307T100000',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const store = createStore(makeKv());
+    await store.load();
+    expect(await store.importEvents(parseICS(ics))).toMatchObject({ imported: 1, failed: 0 });
+    expect(store.getAllEvents().map((e) => e.title)).toEqual(['Valid event']);
+  });
+
+  it('retains iTIP cancellation metadata when a recurring event omits DTSTART', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'METHOD:CANCEL',
+      'BEGIN:VEVENT',
+      'UID:cancelled-series',
+      'DTSTAMP:20260301T090000Z',
+      'SEQUENCE:2',
+      'STATUS:CANCELLED',
+      'RRULE:FREQ=WEEKLY',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    expect(parseITIP(ics)).toMatchObject({
+      method: 'CANCEL',
+      items: [{ uid: 'cancelled-series', sequence: 2, cancelled: true }],
+    });
+  });
+
   it('wraps events in a VCALENDAR envelope', () => {
     const ev = normalizeEvent({ title: 'Solo', start: new Date(2026, 6, 13, 9).getTime(), end: new Date(2026, 6, 13, 10).getTime() });
     const ics = toICS([ev]);

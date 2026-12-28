@@ -603,7 +603,9 @@ function blockToEvent(b) {
   if (reminders.length) ev.reminders = reminders;
 
   const rrule = valueOf(b, 'RRULE');
-  if (rrule) {
+  // An undated series cannot be expanded. Leave its invalid start for the
+  // import store to skip, rather than aborting the whole calendar or iTIP file.
+  if (rrule && dtStart && Number.isFinite(start.ms)) {
     const rule = parseRRule(rrule, allDay, dtStart.value);
     if (rule) {
       // BYDAY names weekdays in the DTSTART's OWN zone. Converting a Z/TZID

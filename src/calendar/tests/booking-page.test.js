@@ -986,12 +986,23 @@ describe('book.html: the picker holds its height', () => {
   it('hangs the times list in a frame, so its length never sizes the card', async () => {
     const many = [];
     for (let i = 0; i < 22; i++) many.push(SLOT + i * (HOUR / 2));
-    await openPicker(makeFetch({ slots: many }));
-    const frame = root.querySelector('.times-frame');
-    expect(frame).toBeTruthy();
-    // The scroller must be INSIDE the frame: the frame is what takes the
-    // month's height, and the scroller is taken out of flow within it.
-    expect(frame.querySelector('.times-scroll')).toBeTruthy();
-    expect(root.querySelectorAll('.slot')).toHaveLength(22);
+    // All 22 times belong to one UTC day, but may straddle midnight in the
+    // browser's zone. Pin the clock and choose UTC in the picker itself.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(SLOT - HOUR);
+    try {
+      await openPicker(makeFetch({ slots: many }));
+      const tzSelect = root.querySelector('#bk-tz');
+      tzSelect.value = 'UTC';
+      tzSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      const frame = root.querySelector('.times-frame');
+      expect(frame).toBeTruthy();
+      // The scroller must be INSIDE the frame: the frame is what takes the
+      // month's height, and the scroller is taken out of flow within it.
+      expect(frame.querySelector('.times-scroll')).toBeTruthy();
+      expect(root.querySelectorAll('.slot')).toHaveLength(22);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
