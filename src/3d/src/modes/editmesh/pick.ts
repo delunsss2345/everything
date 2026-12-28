@@ -34,7 +34,8 @@ export function meshBVH(me: MeshData): BvhEntry {
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(pos, 3));
   g.setIndex(index.length ? index : [0, 0, 0]);
-  const bvh = new MeshBVH(g);
+  // Preserve triangle order: triFace maps each original triangle to its polygon.
+  const bvh = new MeshBVH(g, { indirect: true });
   const entry = { key: me.positions, bvh, triFace: new Uint32Array(triFace), idx: me.indices } as unknown as BvhEntry;
   bvhCache.set(me, entry);
   return entry;
