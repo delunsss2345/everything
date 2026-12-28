@@ -210,13 +210,14 @@ describe('IndexedDB refusing a read once (the connection closed under the page, 
         const req = {};
         queueMicrotask(() => {
           if (how === 'error') t.onerror?.();
+          else if (how === 'abort') t.onabort?.();
           else {
-            req.result = [];
+            req.result = how === 'delete' ? undefined : [];
             req.onsuccess?.();
             t.oncomplete?.();
           }
         });
-        t.objectStore = () => ({ getAll: () => req, getAllKeys: () => req });
+        t.objectStore = () => ({ getAll: () => req, getAllKeys: () => req, delete: () => req });
         return t;
       },
     });
@@ -236,6 +237,15 @@ describe('IndexedDB refusing a read once (the connection closed under the page, 
     vi.resetModules();
     return () => opens;
   };
+
+  it('distinguishes a completed delete from an aborted transaction', async () => {
+    install('abort');
+    const { idb: failing } = await import('../src/lib/idb.js');
+    expect(await failing.del('outbox', 'old')).toBeNull();
+    install('delete');
+    const { idb } = await import('../src/lib/idb.js');
+    expect(await idb.del('outbox', 'old')).toBe(true);
+  });
 
   it('answers null for the records, not an empty list (which reads as every unsent message gone)', async () => {
     for (const how of ['error', 'throw', 'open-fails']) {

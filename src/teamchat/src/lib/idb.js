@@ -71,7 +71,7 @@ function open() {
 }
 
 /** Run `fn` on the store; the request's result, null for none, FAILED when the database would not (see FAILED). */
-function tx(store, mode, fn) {
+function tx(store, mode, fn, completed = null) {
   return open().then((db) => new Promise((resolve) => {
     if (db === FAILED) return resolve(FAILED);
     if (!db) return resolve(null);
@@ -79,7 +79,7 @@ function tx(store, mode, fn) {
     const t = db.transaction(store, mode); // throws on a connection closed under the page before onclose has said so: FAILED, below
     const req = fn(t.objectStore(store));
     if (req) req.onsuccess = () => { out = req.result; };
-    t.oncomplete = () => resolve(out ?? null);
+    t.oncomplete = () => resolve(out ?? completed);
     t.onerror = () => resolve(FAILED);
     t.onabort = () => resolve(FAILED);
   })).catch(() => FAILED);
@@ -96,6 +96,7 @@ export const idb = {
   /** The keys alone: what a store holds can be counted without reading it. `[]` and null as for all. */
   keys: (store) => tx(store, 'readonly', (s) => s.getAllKeys()).then((v) => (v === FAILED ? null : v || [])),
   put: (store, value) => tx(store, 'readwrite', (s) => s.put(value)).then(settle),
-  del: (store, key) => tx(store, 'readwrite', (s) => s.delete(key)).then(settle),
+  /** True after a successful delete transaction, null if it did not complete. */
+  del: (store, key) => tx(store, 'readwrite', (s) => s.delete(key), true).then(settle),
   clear: (store) => tx(store, 'readwrite', (s) => s.clear()).then(settle),
 };

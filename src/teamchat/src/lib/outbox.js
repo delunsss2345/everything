@@ -317,9 +317,13 @@ export function memoryStorage() {
  */
 export function layeredStorage(durable) {
   const mem = memoryStorage();
+  // Deleting a discarded (or delivered) entry can fail while the database
+  // remains readable. Hide it in this tab until the delete succeeds.
+  const discarded = new Set();
   return {
     all: async () => {
       const durably = await durable.all();
+      const dropping = new Set(discarded);
       // The durable store could not be read this once (null; see idb.js
       // all): what it holds is not known, and the answer says so rather
       // than listing this tab's memory alone as the whole queue. Unless
@@ -333,9 +337,15 @@ export function layeredStorage(durable) {
       // nothing, with the Retry and Discard under it answering the same.
       // What this tab knows of goes out; the durable store's own entries,
       // if any, come back into the list with its next read that succeeds.
-      const held = await mem.all();
+      const held = (await mem.all()).filter((e) => !dropping.has(e.id) && !discarded.has(e.id));
       if (durably === null) return held.length ? held : null;
-      const kept = durably || [];
+      const kept = (durably || []).filter((e) => !dropping.has(e.id) && !discarded.has(e.id));
+      // Re-attempt a failed delete when the store answers again. Filter the
+      // original snapshot above, even if that retry completes this time.
+      const durableIds = new Set((durably || []).map((e) => e.id));
+      for (const id of dropping) {
+        if (!durableIds.has(id) || (await durable.del(id)) !== null) discarded.delete(id);
+      }
       // A rewrite may have failed even though the original entry is still
       // readable. Its in-memory copy carries the newer attachment and retry
       // state; preferring the durable copy would upload files again.
@@ -343,12 +353,15 @@ export function layeredStorage(durable) {
       return kept.filter((e) => !ids.has(e.id)).concat(held);
     },
     put: async (v) => {
-      if ((await durable.put(v)) === null) await mem.put(v);
-      else await mem.del(v.id);
+      if (discarded.has(v.id)) return;
+      if ((await durable.put(v)) === null) {
+        if (!discarded.has(v.id)) await mem.put(v);
+      } else await mem.del(v.id);
     },
     del: async (id) => {
-      await durable.del(id);
+      discarded.add(id);
       await mem.del(id);
+      if ((await durable.del(id)) !== null) discarded.delete(id);
     },
   };
 }

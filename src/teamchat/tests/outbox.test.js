@@ -228,6 +228,49 @@ describe('outbox, in two tabs of one device', () => {
 });
 
 describe('layered storage', () => {
+  it('does not send a discarded message when a durable delete fails', async () => {
+    const kept = new Map();
+    let broken = false;
+    const durable = {
+      all: async () => [...kept.values()],
+      put: async (v) => (kept.set(v.id, v), v.id),
+      del: async (id) => broken ? null : (kept.delete(id), true),
+    };
+    const sent = [];
+    const box = createOutbox({ storage: layeredStorage(durable), sendEntry: async (e) => sent.push(e.text) });
+    const entry = await box.enqueue({ ws: 'w', conv: 'c', text: 'do not send this' });
+    broken = true;
+    await box.remove(entry.id);
+    // The failed delete leaves the bytes on disk, not a message to deliver.
+    expect(kept.has(entry.id)).toBe(true);
+    expect(await box.list()).toEqual([]);
+    expect(await box.flush()).toEqual({ sent: 0, left: 0 });
+    broken = false;
+    expect(await box.flush()).toEqual({ sent: 0, left: 0 });
+    expect(sent).toEqual([]);
+    expect(kept.has(entry.id)).toBe(false);
+  });
+
+  it('does not resend an acknowledged message while its durable delete fails', async () => {
+    const kept = new Map();
+    let broken = true;
+    const durable = {
+      all: async () => [...kept.values()],
+      put: async (v) => (kept.set(v.id, v), v.id),
+      del: async (id) => broken ? null : (kept.delete(id), true),
+    };
+    const sent = [];
+    const box = createOutbox({ storage: layeredStorage(durable), sendEntry: async (e) => sent.push(e.id) });
+    const entry = await box.enqueue({ ws: 'w', conv: 'c', text: 'once' });
+    expect(await box.flush()).toEqual({ sent: 1, left: 0 });
+    expect(kept.has(entry.id)).toBe(true);
+    expect(await box.flush()).toEqual({ sent: 0, left: 0 });
+    broken = false;
+    expect(await box.list()).toEqual([]);
+    expect(sent).toEqual([entry.id]);
+    expect(kept.size).toBe(0);
+  });
+
   it('uses the newer in-memory entry when rewriting an existing durable entry fails', async () => {
     const kept = new Map();
     let broken = false;
