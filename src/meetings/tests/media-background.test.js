@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 /*
  * The background pipeline runs on the raw camera track and publishes a
@@ -32,6 +32,7 @@ vi.mock('../src/net/background-effect.js', () => ({
 }));
 
 import { LocalMedia } from '../src/net/media.js';
+import { BackgroundEffect } from '../src/net/background-effect.js';
 
 class FakeTrack {
   constructor(kind) {
@@ -90,6 +91,8 @@ beforeEach(async () => {
   await media.init({ micOn: true, camOn: true });
 });
 
+afterEach(() => vi.restoreAllMocks());
+
 describe('background effects', () => {
   it('publishes the processed track while an effect runs, and the raw one again when it is turned off', async () => {
     const raw = media.videoTrack;
@@ -140,5 +143,68 @@ describe('background effects', () => {
     expect(errors).toHaveLength(1);
     expect(errors[0].kind).toBe('background');
     expect(errors[0].message).toMatch(/image/i);
+  });
+
+  it.each(['camera acquisition', 'explicit selection'])(
+    'ignores a failed startup after the camera changes (%s)',
+    async (startup) => {
+      let rejectOld;
+      vi.spyOn(BackgroundEffect, 'start').mockImplementationOnce(() =>
+        new Promise((resolve, reject) => { rejectOld = reject; }),
+      );
+      const spec = { type: 'blur', blur: 8 };
+      const errors = [];
+      media.on('error', (e) => errors.push(e));
+      let selecting;
+      if (startup === 'camera acquisition') {
+        await media.setCamOn(false);
+        await media.setBackground(spec);
+        await media.setCamOn(true);
+      } else {
+        selecting = media.setBackground(spec);
+      }
+      await vi.waitFor(() => expect(rejectOld).toBeTypeOf('function'));
+
+      await media.setCamDevice('other-camera');
+      await vi.waitFor(() => expect(media.videoTrack).toBe(effects[0]?.track));
+      const replacement = effects[0];
+      expect(replacement).toBeDefined();
+
+      rejectOld(new Error('old camera disconnected during startup'));
+      if (selecting) await selecting;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(media.background).toEqual(spec);
+      expect(media.videoTrack).toBe(replacement.track);
+      expect(replacement.stopped).toBe(false);
+      expect(errors).toEqual([]);
+      await media.setBackground({ type: 'none' });
+      expect(replacement.stopped).toBe(true);
+      expect(media.videoTrack.id).not.toBe('processed');
+    },
+  );
+
+  it('keeps the current background when loading an older image fails', async () => {
+    await media.setBackground({ type: 'blur', blur: 8 });
+    const effect = effects[0];
+    const errors = [];
+    media.on('error', (e) => errors.push(e));
+    let rejectOld;
+    effect.setSpec.mockImplementationOnce(() =>
+      new Promise((resolve, reject) => { rejectOld = reject; }),
+    );
+
+    const oldSelection = media.setBackground({ type: 'image', id: 'custom', src: 'slow' });
+    await vi.waitFor(() => expect(rejectOld).toBeTypeOf('function'));
+    const current = { type: 'blur', blur: 16 };
+    expect(await media.setBackground(current)).toBe(true);
+    rejectOld(new Error('background image failed to load'));
+    await oldSelection;
+
+    expect(media.background).toEqual(current);
+    expect(effect.spec).toEqual(current);
+    expect(effect.stopped).toBe(false);
+    expect(media.videoTrack).toBe(effect.track);
+    expect(errors).toEqual([]);
   });
 });

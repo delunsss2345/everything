@@ -222,7 +222,7 @@ export class LocalMedia extends Emitter {
    */
   async setBackground(spec) {
     this.#background = spec ?? { type: 'none' };
-    this.#applySeq++;
+    const seq = ++this.#applySeq;
 
     if (this.#background.type === 'none') {
       this.#teardownBackground();
@@ -237,9 +237,13 @@ export class LocalMedia extends Emitter {
       } else {
         await this.#applyBackground();
       }
+      if (seq !== this.#applySeq || this.#closed) return true;
       this.emit('background', { background: this.#background });
       return true;
     } catch (err) {
+      // A newer selection or camera now owns the pipeline. Its state must
+      // not be cleared by an obsolete startup or image-loading failure.
+      if (seq !== this.#applySeq || this.#closed) return true;
       // Back to no effect — in fact, not just in name. A pipeline that was
       // already running (a bad image chosen over a working blur) would
       // otherwise keep publishing the old look under a state that says
@@ -429,7 +433,9 @@ export class LocalMedia extends Emitter {
 
   /** Fire-and-forget #applyBackground for track-lifecycle call sites. */
   #applyBackgroundSoon() {
+    const seq = this.#applySeq;
     this.#applyBackground().catch((err) => {
+      if (seq !== this.#applySeq || this.#closed) return;
       console.error('[media] background effect failed', err);
       this.#background = { type: 'none' };
       this.emit('background', { background: this.#background });
