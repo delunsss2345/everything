@@ -176,6 +176,67 @@ describe('LocalMedia noise suppression', () => {
     expect(media.audioTrack).toBe(gumTracks[0]);
   });
 
+  it.each(['initial acquisition', 'explicit toggle'])(
+    'ignores a failed startup for a superseded microphone (%s)',
+    async (startup) => {
+      let rejectOld;
+      mocked.start = async (raw) => {
+        if (raw === gumTracks[0]) {
+          return new Promise((resolve, reject) => (rejectOld = reject));
+        }
+        const effect = { raw, track: new FakeTrack('audio', 'processed'), stop: vi.fn() };
+        effects.push(effect);
+        return effect;
+      };
+      const media = new LocalMedia();
+      const errors = [];
+      media.on('error', (e) => errors.push(e));
+      if (startup === 'initial acquisition') await media.setNoiseSuppression(true);
+      await media.init({ micOn: true, camOn: false });
+      const enabling = startup === 'explicit toggle' ? media.setNoiseSuppression(true) : null;
+      await flush(); // suppression startup for the old device is still pending
+      expect(rejectOld).toBeTypeOf('function');
+      await media.setMicDevice('other-mic');
+      await flush();
+      expect(media.audioTrack).toBe(effects[0].track);
+
+      rejectOld(new Error('old microphone disconnected during startup'));
+      if (enabling) await enabling;
+      await flush();
+
+      expect(media.noiseSuppression).toBe(true);
+      expect(media.audioTrack).toBe(effects[0].track);
+      expect(errors).toEqual([]);
+      await media.setNoiseSuppression(false);
+      expect(effects[0].stop).toHaveBeenCalled();
+      expect(media.audioTrack).toBe(gumTracks[1]);
+    },
+  );
+
+  it('does not announce an obsolete successful toggle after a later toggle-off', async () => {
+    let release;
+    mocked.start = async (raw) => {
+      await new Promise((resolve) => (release = resolve));
+      return { raw, track: new FakeTrack('audio', 'processed'), stop: vi.fn() };
+    };
+    const media = new LocalMedia();
+    await media.init({ micOn: true, camOn: false });
+    const states = [];
+    media.on('noise-suppression', ({ on }) => states.push(on));
+
+    const enabling = media.setNoiseSuppression(true);
+    await flush();
+    expect(release).toBeTypeOf('function');
+    await media.setNoiseSuppression(false);
+    release();
+    await enabling;
+    await flush();
+
+    expect(media.noiseSuppression).toBe(false);
+    expect(media.audioTrack).toBe(gumTracks[0]);
+    expect(states).toEqual([false]);
+  });
+
   it('stopAll stops the pipeline and the raw track', async () => {
     const media = await freshMedia();
     media.stopAll();

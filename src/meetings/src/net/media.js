@@ -283,7 +283,7 @@ export class LocalMedia extends Emitter {
     on = !!on;
     if (on === this.#nsOn) return true;
     this.#nsOn = on;
-    this.#nsSeq++;
+    const seq = ++this.#nsSeq;
 
     if (!on) {
       this.#teardownNoiseSuppression();
@@ -293,9 +293,13 @@ export class LocalMedia extends Emitter {
 
     try {
       await this.#applyNoiseSuppression();
+      if (seq !== this.#nsSeq || this.#closed) return true;
       this.emit('noise-suppression', { on });
       return true;
     } catch (err) {
+      // A newer toggle or microphone owns the setting now. An older
+      // startup's rejection must not disable its replacement.
+      if (seq !== this.#nsSeq || this.#closed) return true;
       this.#nsOn = false;
       this.emit('noise-suppression', { on: false });
       this.emit('error', {
@@ -465,7 +469,9 @@ export class LocalMedia extends Emitter {
 
   /** Fire-and-forget #applyNoiseSuppression for track-lifecycle call sites. */
   #applyNoiseSuppressionSoon() {
+    const seq = this.#nsSeq;
     this.#applyNoiseSuppression().catch((err) => {
+      if (seq !== this.#nsSeq || this.#closed) return;
       console.error('[media] noise suppression failed', err);
       this.#nsOn = false;
       this.emit('noise-suppression', { on: false });
